@@ -31,6 +31,9 @@
  */
 
 (function (thisObj) {
+    /* 测试模式标志只影响“本次加载是否弹面板”，用完立即清掉，避免残留导致面板空白打不开 */
+    var __nsSkipUI = ($.global.NineSliceStretchTestMode === true);
+    $.global.NineSliceStretchTestMode = false;
     var VERSION = "1.5";
     var NS_NAME = "NineSliceStretch";
 
@@ -674,7 +677,12 @@
     };
 
     function buildUI(thisObj) {
-        var win = (thisObj instanceof Panel) ? thisObj : new Window("palette", "九宫格拉伸", undefined, { resizeable: true });
+        var win;
+        if (thisObj instanceof Panel) {
+            win = thisObj;
+        } else {
+            win = new Window("palette", "九宫格拉伸", undefined, { resizeable: true });
+        }
         win.orientation = "column";
         win.alignChildren = ["fill", "top"];
         win.spacing = 6;
@@ -796,9 +804,9 @@
         return win;
     }
 
-    if (!$.global.NineSliceStretchTestMode) {
+    if (!__nsSkipUI) {
         var ui = buildUI(thisObj);
-        if (ui !== null && ui instanceof Window) {
+        if (ui !== null) {
             ui.center();
             ui.show();
         }
