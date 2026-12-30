@@ -806,7 +806,7 @@
 
     if (!__nsSkipUI) {
         var ui = buildUI(thisObj);
-        if (ui !== null) {
+        if (ui !== null && ui instanceof Window) {
             ui.center();
             ui.show();
         }
