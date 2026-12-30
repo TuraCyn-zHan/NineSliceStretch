@@ -6,12 +6,11 @@
  * 一键生成 3 个图层：左条、中条、右条（命名 <原图层名>_左条 / _中条 / _右条）。
  * 中条是一个铺满预合成的图层，缩放它即可横向拉伸，不会把蒙版边缘拉成渐变。
  *
- * 完美贴合（v1.6）：
- *   生成时自动给“中条位置”和“右条位置”加 2 条表达式（不建空对象、不逐帧烘焙关键帧）：
- *   - 左条是位置主控：整体移动请移动左条；
- *   - 中条锚点在自己的正中间（宽/2, 高/2）：只缩放它的 X 就能拉宽，
- *     位置表达式自动补偿锚点偏移，中条左缘始终贴住左条右缘；
- *   - 右条位置实时跟随中条右边缘，中条怎么 K 帧动画，右条都逐帧完全贴合；
+ * 完美贴合（v1.7）：
+ *   生成时自动给“左条位置”和“右条位置”加 2 条表达式（不建空对象、不逐帧烘焙关键帧）：
+ *   - 中条是位置主控：整体移动请移动中条；中条锚点在自己的正中间（宽/2, 高/2）；
+ *   - 只缩放中条 X：以中心为轴左右对称展开（左缘向左、右缘向右）；
+ *   - 左条/右条位置实时跟随中条左缘/右缘，中条怎么 K 帧动画，两边都逐帧完全贴合；
  *   - 左/右条蒙版边界与中条严格相接、不重叠（Dock 半透明，重叠会叠出亮线）。
  *   不想要自动跟随时，在时间线里移除中条/右条位置上的表达式后即可手动摆布。
  *
@@ -35,7 +34,7 @@
     /* 测试模式标志只影响“本次加载是否弹面板”，用完立即清掉，避免残留导致面板空白打不开 */
     var __nsSkipUI = ($.global.NineSliceStretchTestMode === true);
     $.global.NineSliceStretchTestMode = false;
-    var VERSION = "1.6";
+    var VERSION = "1.7";
     var NS_NAME = "NineSliceStretch";
 
     function esc(s) {
@@ -466,13 +465,13 @@
             addRectMask(right, rx, W, H);
 
             /* 中条：预合成图层，锚点在自己的正中间（宽度/2, 高度/2），
-               缩放 X 时以中条中心为轴；位置由完美贴合表达式自动补偿，
-               保证中条左缘始终贴住左条右缘。 */
+               它是位置主控：移动中条整组跟着动；缩放 X 时以中条中心为轴，
+               左缘向左、右缘向右对称展开，左右条由表达式跟随。 */
             var compStartX = P[0] + (start - A[0]) * S[0] / 100;
             center = comp.layers.add(tile);
             center.name = centerName;
             center.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([width / 2, H / 2]);
-            center.property("ADBE Transform Group").property("ADBE Position").setValue([compStartX + (width / 2) * S[0] / 100, P[1] + ((H / 2) - A[1]) * S[1] / 100]);
+            center.property("ADBE Transform Group").property("ADBE Position").setValue([P[0] + ((start + width / 2) - A[0]) * S[0] / 100, P[1] + ((H / 2) - A[1]) * S[1] / 100]);
             center.property("ADBE Transform Group").property("ADBE Scale").setValue([S[0], S[1]]);
             center.property("ADBE Transform Group").property("ADBE Opacity").setValue(layer.transform.opacity.value);
             try { center.blendingMode = layer.blendingMode; } catch (e) { }
@@ -529,27 +528,30 @@
         }
     }
 
-    /* 完美贴合：用 2 条位置表达式让三片实时贴合（不建空对象、不逐帧烘焙关键帧）。
-       左条是位置主控；中条锚点在自身正中间，只缩放 X 拉宽时位置表达式自动补偿，
-       中条左缘始终贴住左条右缘；右条位置实时跟随中条右边缘。蒙版边界与中条严格相接，不重叠（Dock 是半透明，
-       重叠会把 alpha 叠加成亮线）；整数边界无误差，分数边界仅天然抗锯齿误差。 */
+    /* 完美贴合（v1.7）：中条是位置主控，锚点在正中间；中条位置不加表达式。
+       左条、右条的位置各 1 条表达式，实时贴住中条的左缘/右缘：
+       - 移动中条 → 整组移动；
+       - 缩放中条 X → 以中条中心为轴左右对称展开，左右条逐帧跟随；
+       - 不建空对象、不逐帧烘焙关键帧。蒙版边界严格相接、不重叠。 */
     function applyFit(left, center, right, start, rx) {
         var lName = esc(left.name), cName = esc(center.name);
-        var cExpr = 'var L=thisComp.layer("' + lName + '");\n' +
-            'var lr=L.transform.position[0]+(' + num(start) + '-L.transform.anchorPoint[0])*L.transform.scale[0]/100;\n' +
-            'var lt=L.transform.position[1]+(0-L.transform.anchorPoint[1])*L.transform.scale[1]/100;\n' +
-            '[lr+thisLayer.transform.anchorPoint[0]*thisLayer.transform.scale[0]/100, lt+thisLayer.transform.anchorPoint[1]*thisLayer.transform.scale[1]/100];';
+        var lExpr = 'var C=thisComp.layer("' + cName + '");\n' +
+            'var cl=C.transform.position[0]-C.transform.anchorPoint[0]*C.transform.scale[0]/100;\n' +
+            'var ct=C.transform.position[1]-C.transform.anchorPoint[1]*C.transform.scale[1]/100;\n' +
+            '[cl-(' + num(start) + '-thisLayer.transform.anchorPoint[0])*thisLayer.transform.scale[0]/100, ct+thisLayer.transform.anchorPoint[1]*thisLayer.transform.scale[1]/100];';
         var rExpr = 'var C=thisComp.layer("' + cName + '");\n' +
-            'var L=thisComp.layer("' + lName + '");\n' +
             'var cr=C.transform.position[0]+(C.source.width-C.transform.anchorPoint[0])*C.transform.scale[0]/100;\n' +
-            'var lt=L.transform.position[1]+(0-L.transform.anchorPoint[1])*L.transform.scale[1]/100;\n' +
-            '[cr-(' + num(rx) + '-thisLayer.transform.anchorPoint[0])*thisLayer.transform.scale[0]/100, lt+thisLayer.transform.anchorPoint[1]*thisLayer.transform.scale[1]/100];';
+            'var ct=C.transform.position[1]-C.transform.anchorPoint[1]*C.transform.scale[1]/100;\n' +
+            '[cr-(' + num(rx) + '-thisLayer.transform.anchorPoint[0])*thisLayer.transform.scale[0]/100, ct+thisLayer.transform.anchorPoint[1]*thisLayer.transform.scale[1]/100];';
         var cp = center.transform.position;
+        try { if (cp.expressionEnabled) cp.expressionEnabled = false; } catch (e0) { }
+        try { if (cp.expression) cp.expression = ""; } catch (e1) { }
+        var lp = left.transform.position;
         var rp = right.transform.position;
-        cp.expression = cExpr;
-        try { cp.expressionEnabled = true; } catch (e) { }
+        lp.expression = lExpr;
+        try { lp.expressionEnabled = true; } catch (e2) { }
         rp.expression = rExpr;
-        try { rp.expressionEnabled = true; } catch (e) { }
+        try { rp.expressionEnabled = true; } catch (e3) { }
     }
 
     /* 重新贴合：选中 左条/中条/右条 任一个，重新挂上完美贴合表达式。
@@ -583,8 +585,27 @@
         app.beginUndoGroup("完美贴合");
         var result;
         try {
-            /* 兼容旧版切片：把中条锚点校正到中条正中间 */
-            center.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([center.source.width / 2, center.source.height / 2]);
+            /* 兼容旧版切片：把中条锚点校正到正中间，同时保持当前画面位置不跳；
+               若中条位置还带着旧版跟随表达式，先固化当前值并移除。 */
+            var ca = center.transform.anchorPoint;
+            var cPos = center.transform.position;
+            var cScale = center.transform.scale.value;
+            var cAn = ca.value;
+            var cpNow = cPos.value;
+            var mid = [center.source.width / 2, center.source.height / 2];
+            var dx = (mid[0] - cAn[0]) * cScale[0] / 100;
+            var dy = (mid[1] - cAn[1]) * cScale[1] / 100;
+            ca.setValue(mid);
+            try { if (cPos.expressionEnabled) cPos.expressionEnabled = false; } catch (e0) { }
+            try { if (cPos.expression) cPos.expression = ""; } catch (e1) { }
+            if (cPos.numKeys > 0) {
+                for (var ki = 1; ki <= cPos.numKeys; ki++) {
+                    var kv = cPos.keyValue(ki);
+                    cPos.setValueAtKey(ki, [kv[0] + dx, kv[1] + dy]);
+                }
+            } else {
+                cPos.setValue([cpNow[0] + dx, cpNow[1] + dy]);
+            }
             applyFit(left, center, right, start, rx);
             result = { mode: "expressions", start: start, rx: rx, animated: true };
         } catch (e) {
