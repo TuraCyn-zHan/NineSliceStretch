@@ -4,7 +4,7 @@
  *
  * 功能：对选中的一张完整贴图图层，自动找到一条“所有行完全相同”的竖向条带，
  * 一键生成 3 个图层：左条、中条、右条（命名 <原图层名>_左条 / _中条 / _右条）。
- * 不创建空对象、不添加任何表达式，三个切片完全独立，按需要手动缩放/移动。
+ * 不创建空对象、不添加任何表达式；三个切片彼此独立。
  * 中条是一个铺满预合成的图层，缩放它即可横向拉伸，不会把蒙版边缘拉成渐变。
  *
  * 安装（二选一）：
@@ -14,13 +14,20 @@
  *
  * 用法：
  *   1) 时间线选中一个完整图像图层（不要选已经切好的左/中/右切片）。
+ *      需要新 Dock 素材时，点“截 Dock 栏”：通过 AeroShot 截取 Dock 和 mask，
+ *      自动把 Dock 图加到当前合成、mask 导入项目面板（需要 AeroShot CRE）。
  *   2) 点“自动找中条”，会填入中条起始 X 和宽度（可手动改）。
- *   3) 点“生成九宫格”。得到左条、中条、右条三个独立图层：
- *      中条锚点在左边缘，拉它的“缩放 X”即从左往右变宽；右条按中条的最终宽度手动移动即可。
+ *   3) 点“生成九宫格”。得到左条、中条、右条三个独立图层。
+ *      三片共用原图层的锚点/位移/缩放，所以多选三片一起缩放/移动时，
+ *      接缝始终保持贴合，不会拉开。不创建空对象、不添加表达式。
+ *   4) 如果只给“中条”单独做缩放/移动（或关键帧动画）：
+ *      点“贴合左右条”，左条右边缘、右条左边缘会自动贴到中条边缘；
+ *      中条有动画时会烘焙左右条的位置关键帧（仍然不使用表达式或空对象）。
+ *      之后再改中条动画，需要再点一次。
  */
 
 (function (thisObj) {
-    var VERSION = "1.3";
+    var VERSION = "1.4";
     var NS_NAME = "NineSliceStretch";
 
     function esc(s) {
@@ -60,6 +67,122 @@
     function ensureSourceLayer(layer) {
         if (!(layer instanceof AVLayer)) throw new Error("请选择 AV 图层（图片/视频/预合成），不是形状/文字/摄影机/灯光。");
         if (!layer.source) throw new Error("选中的图层没有源素材。");
+    }
+
+    function refreshWin(w) {
+        try { w.layout.layout(true); } catch (e) { }
+    }
+
+    /* ---------------- 系统调用 / AeroShot 截 Dock ---------------- */
+    function shq(s) {
+        return "'" + String(s).split("'").join("'\\''") + "'";
+    }
+    function runCmd(cmd) {
+        try { return String(system.callSystem(cmd)); } catch (e) { return ""; }
+    }
+    function trimStr(s) {
+        return String(s).replace(/^\s+|\s+$/g, "");
+    }
+    /* defaults 输出会把中文转义成 \uXXXX，这里解码并去掉首尾引号 */
+    function decodeDefaultsString(s) {
+        s = trimStr(s);
+        if (s.length >= 2 && s.charAt(0) == '"' && s.charAt(s.length - 1) == '"') s = s.substring(1, s.length - 1);
+        var out = "", i = 0;
+        while (i < s.length) {
+            if (s.charAt(i) == "\\" && i + 5 < s.length) {
+                var u = s.charAt(i + 1);
+                if (u == "u" || u == "U") {
+                    var h = s.substr(i + 2, 4);
+                    if (/^[0-9a-fA-F]{4}$/.test(h)) {
+                        out += String.fromCharCode(parseInt(h, 16));
+                        i += 6;
+                        continue;
+                    }
+                }
+            }
+            out += s.charAt(i);
+            i++;
+        }
+        return out;
+    }
+    function aeroShotDir() {
+        var raw = runCmd("defaults read local.turacyn.aeroshot saveDirectory 2>/dev/null");
+        var d = decodeDefaultsString(raw);
+        if (!d) d = Folder.desktop.fsName;
+        return new Folder(d);
+    }
+    function aeroShotRunning() {
+        return trimStr(runCmd("pgrep -x AeroShot 2>/dev/null")).length > 0;
+    }
+    function listDockFiles(dir) {
+        var out = [];
+        try {
+            var fs = dir.getFiles();
+            for (var i = 0; i < fs.length; i++) {
+                var f = fs[i];
+                if (!(f instanceof File)) continue;
+                var n = f.name;
+                if (/^Dock.*_b1\.png$/.test(n) || /^Dock.*_mask\.png$/.test(n)) out.push(n);
+            }
+        } catch (e) { }
+        return out;
+    }
+    function hasName(arr, n) {
+        for (var i = 0; i < arr.length; i++) if (arr[i] == n) return true;
+        return false;
+    }
+    /* 点击 AeroShot 状态菜单第 1 项“截取 Dock”；返回 osascript 输出（出错时用于提示） */
+    function triggerAeroShotDock() {
+        var appPath = "/Applications/AeroShot CRE for Mac.app";
+        if (!(new File(appPath)).exists) throw new Error("没有找到 AeroShot CRE：" + appPath);
+        if (!aeroShotRunning()) {
+            runCmd("open -g " + shq(appPath));
+            var n = 0;
+            while (n < 40 && !aeroShotRunning()) { $.sleep(200); n++; }
+            if (!aeroShotRunning()) throw new Error("AeroShot 没有启动成功，请先手动打开 AeroShot CRE。");
+            $.sleep(800);
+        }
+        var script = 'tell application "System Events" to tell process "AeroShot" to click menu item 1 of menu 1 of menu bar item 1 of menu bar 1';
+        return runCmd("osascript -e " + shq(script) + " 2>&1");
+    }
+    function importDockPair(dockFile, maskFile, comp) {
+        var dockItem = null, maskItem = null, layer = null;
+        app.beginUndoGroup("截取 Dock");
+        try {
+            dockItem = app.project.importFile(new ImportOptions(dockFile));
+            if (maskFile) maskItem = app.project.importFile(new ImportOptions(maskFile));
+            if (comp) {
+                try {
+                    layer = comp.layers.add(dockItem);
+                    layer.name = dockItem.name;
+                    layer.property("ADBE Transform Group").property("ADBE Position").setValue([comp.width / 2, comp.height - dockItem.height / 2]);
+                    for (var i = 1; i <= comp.numLayers; i++) comp.layer(i).selected = false;
+                    layer.selected = true;
+                    comp.openInViewer();
+                } catch (e) { layer = null; }
+            }
+        } catch (e) {
+            app.endUndoGroup();
+            throw e;
+        }
+        app.endUndoGroup();
+        var msg = "已截取 Dock：" + dockItem.name + (maskItem ? "，mask：" + maskItem.name : "（没有找到同序号 mask）") + "。";
+        msg += layer ? "已加到当前合成底部并选中。" : "已导入项目面板（没有活动合成，未加入合成）。";
+        return { dock: dockItem, mask: maskItem, layer: layer, message: msg };
+    }
+    /* 截 Dock 是异步的：点击后按定时器轮询保存目录，等出现新的 Dock*_b1.png + _mask.png 再导入 */
+    function startDockCapture(win, status, comp) {
+        $.global.__nsDockCapture = null;
+        if ($.global.__nsDockTask) { try { app.cancelTask($.global.__nsDockTask); } catch (e) { } $.global.__nsDockTask = null; }
+        var dir = aeroShotDir();
+        if (!dir.exists) throw new Error("AeroShot 保存目录不存在：" + dir.fsName + "（可在 AeroShot 设置里改，或确认默认目录）。");
+        var existing = listDockFiles(dir);
+        var out = triggerAeroShotDock();
+        if (/error|错误|不允许|not allowed|denied|-1743/i.test(out)) {
+            throw new Error("无法控制 AeroShot（System Events）：\n" + trimStr(out) + "\n请在“系统设置 > 隐私与安全性 > 自动化”里允许 After Effects 控制 System Events。");
+        }
+        $.global.__nsDockCapture = { dir: dir, existing: existing, comp: comp, win: win, status: status, attempts: 0 };
+        $.global.__nsDockTask = app.scheduleTask("__nsDockPoll()", 400, false);
     }
 
     /* 采样表达式：先按“整列平均色”快速找最宽的相同竖条（一次采样覆盖整列），
@@ -323,36 +446,32 @@
             tl.position.setValue([0, 0]);
             tl.scale.setValue([100, 100]);
 
-            /* 左右切片：复制原图层 + 蒙版（1:1，不缩放）。
-               锚点放在切片左边缘并补偿位置，让左/中/右各自独立缩放、移动都直观。 */
+            /* 左右切片：复制原图层 + 蒙版（1:1）。保留原图层的锚点/位移/缩放，
+               三片共用同一个锚点（原图层的锚点），多选三片或挂到同一父级
+               一起缩放/移动时接缝不会分开。 */
             left = layer.duplicate();
             left.name = leftName;
             addRectMask(left, 0, start, H);
-            left.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([0, A[1]]);
-            left.property("ADBE Transform Group").property("ADBE Position").setValue([P[0] - A[0] * S[0] / 100, P[1]]);
 
             var rx = start + width;
             right = layer.duplicate();
             right.name = rightName;
             addRectMask(right, rx, W, H);
-            right.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([rx, A[1]]);
-            right.property("ADBE Transform Group").property("ADBE Position").setValue([P[0] + (rx - A[0]) * S[0] / 100, P[1]]);
 
-            /* 中条：预合成图层，锚点在左边缘；手动拉“缩放 X”即从左往右变宽 */
+            /* 中条：预合成图层。把锚点换算成原图锚点在预合成里的坐标，
+               位移/缩放与原图层完全一致，于是三片在合成里的锚点是同一点。 */
             center = comp.layers.add(tile);
             center.name = centerName;
-            center.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([0, 0]);
-            var cx = P[0] + (start - A[0]) * S[0] / 100;
-            var cy = P[1] + (0 - A[1]) * S[1] / 100;
-            center.property("ADBE Transform Group").property("ADBE Position").setValue([cx, cy]);
+            center.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([A[0] - start, A[1]]);
+            center.property("ADBE Transform Group").property("ADBE Position").setValue(P);
             center.property("ADBE Transform Group").property("ADBE Scale").setValue([S[0], S[1]]);
             center.property("ADBE Transform Group").property("ADBE Opacity").setValue(layer.transform.opacity.value);
             try { center.blendingMode = layer.blendingMode; } catch (e) { }
             /* 中条横向是纯色，用草稿(点采样)避免缩放时边缘被插值出软边/亮线 */
             try { center.quality = LayerQuality.DRAFT; } catch (e) { }
 
-            /* 层级：中条放最上；不加表达式、不加空对象、不加滑块 */
-            try { center.moveBefore(left); } catch (e) { }
+            /* 层级：中条固定在最上；不加表达式、不加空对象、不加滑块 */
+            try { center.moveToBeginning(); } catch (e) { }
             left.label = 9; right.label = 9; center.label = 10;
 
             /* 隐藏原图 */
@@ -370,8 +489,198 @@
         return { ok: true, start: start, width: width, left: leftName, center: centerName, right: rightName, tile: tileFinal };
     }
 
+    /* 读取 左/右条 蒙版的左右边界（图层源像素坐标） */
+    function maskXBounds(layer) {
+        var mp = layer.property("ADBE Mask Parade");
+        if (!mp || mp.numProperties < 1) throw new Error(layer.name + " 没有蒙版，无法读取切片边界。");
+        var mn = 1e9, mx = -1e9;
+        for (var mi = 1; mi <= mp.numProperties; mi++) {
+            try {
+                var msh = mp.property(mi).property("ADBE Mask Shape").value;
+                var vs = msh.vertices;
+                for (var vi = 0; vi < vs.length; vi++) {
+                    if (vs[vi][0] < mn) mn = vs[vi][0];
+                    if (vs[vi][0] > mx) mx = vs[vi][0];
+                }
+            } catch (e) { }
+        }
+        if (mn === 1e9) throw new Error("无法读取 " + layer.name + " 的蒙版边界。");
+        return [mn, mx];
+    }
+    function clearAnimProp(prop) {
+        try { if (prop.expressionEnabled) prop.expressionEnabled = false; } catch (e) { }
+        try { if (prop.expression) prop.expression = ""; } catch (e) { }
+        var guard = 0;
+        while (prop.numKeys > 0 && guard < 10000) {
+            guard++;
+            try { prop.removeKey(prop.numKeys); } catch (e2) { break; }
+        }
+    }
+
+    /* 贴合左右条：把左条右边缘、右条左边缘贴到中条左右边缘。
+       中条位置/缩放/锚点没有动画时直接吸附；有动画时按帧烘焙左右条位置和缩放关键帧。
+       不使用表达式，也不创建空对象。返回 { animated, frames }。 */
+    function snapStrips(layer) {
+        if (!(layer instanceof AVLayer)) throw new Error("请选中生成的 左条 / 中条 / 右条 图层之一。");
+        var comp = layer.containingComp;
+        var m = /_(左条|中条|右条)$/.exec(layer.name);
+        if (!m) throw new Error("请选中生成的 左条 / 中条 / 右条 图层之一（图层名以 _左条/_中条/_右条 结尾）。");
+        var base = layer.name.substring(0, layer.name.length - m[0].length);
+        var left = null, center = null, right = null;
+        try { left = comp.layer(base + "_左条"); } catch (e) { }
+        try { center = comp.layer(base + "_中条"); } catch (e) { }
+        try { right = comp.layer(base + "_右条"); } catch (e) { }
+        if (!left || !center || !right) throw new Error("没有找到成对的 " + base + "_左条 / _中条 / _右条。");
+        var all = [left, center, right];
+        for (var i = 0; i < all.length; i++) {
+            if (all[i].threeDLayer) throw new Error("暂不支持 3D 图层。");
+            if (all[i].parent) throw new Error("切片带有父级。若三片共用同一个父级，直接缩放/移动父级即可保持贴合；用“贴合左右条”前请先取消父级。");
+            var rotP = all[i].transform.rotation;
+            if (Math.abs(rotP.value) > 0.001 || rotP.numKeys > 0 || rotP.expressionEnabled) throw new Error("切片带有旋转（或旋转动画），请先把旋转归零/清除。");
+        }
+        var Wc = center.source.width;
+        var lB = maskXBounds(left), rB = maskXBounds(right);
+        var lEdge = lB[1], rEdge = rB[0];
+        var cp = center.transform.position, csc = center.transform.scale, ca = center.transform.anchorPoint;
+        var propsT = [cp, csc, ca];
+        var anyExpr = false;
+        for (var p = 0; p < propsT.length; p++) if (propsT[p].expressionEnabled) anyExpr = true;
+        var hasKeys = false, minT = 1e12, maxT = -1e12;
+        for (var p2 = 0; p2 < propsT.length; p2++) {
+            var pr = propsT[p2];
+            if (pr.numKeys > 0) {
+                hasKeys = true;
+                for (var k = 1; k <= pr.numKeys; k++) {
+                    var kt = pr.keyTime(k);
+                    if (kt < minT) minT = kt;
+                    if (kt > maxT) maxT = kt;
+                }
+            }
+        }
+        var animated = anyExpr || hasKeys;
+        function edgesAt(t) {
+            var pp = cp.valueAtTime(t, false), aa = ca.valueAtTime(t, false), ss = csc.valueAtTime(t, false);
+            return { left: pp[0] + (0 - aa[0]) * ss[0] / 100, right: pp[0] + (Wc - aa[0]) * ss[0] / 100, top: pp[1] + (0 - aa[1]) * ss[1] / 100, sy: ss[1] };
+        }
+        var lPosP = left.transform.position, lSclP = left.transform.scale;
+        var rPosP = right.transform.position, rSclP = right.transform.scale;
+        var lAncP = left.transform.anchorPoint, rAncP = right.transform.anchorPoint;
+        var result = { animated: animated, frames: 0 };
+        app.beginUndoGroup("贴合左右条");
+        try {
+            clearAnimProp(lPosP); clearAnimProp(lSclP);
+            clearAnimProp(rPosP); clearAnimProp(rSclP);
+            var lSx = lSclP.value[0], rSx = rSclP.value[0];
+            if (!animated) {
+                var ed = edgesAt(comp.time);
+                var la = lAncP.valueAtTime(comp.time, false), ra = rAncP.valueAtTime(comp.time, false);
+                lPosP.setValue([ed.left - (lEdge - la[0]) * lSx / 100, ed.top + la[1] * ed.sy / 100]);
+                rPosP.setValue([ed.right - (rEdge - ra[0]) * rSx / 100, ed.top + ra[1] * ed.sy / 100]);
+                lSclP.setValue([lSx, ed.sy]);
+                rSclP.setValue([rSx, ed.sy]);
+            } else {
+                var fd = comp.frameDuration, dur = comp.duration;
+                var t0 = anyExpr ? 0 : Math.max(0, minT);
+                var t1 = anyExpr ? dur : Math.min(dur, maxT);
+                if (t0 > t1) { var tmp = t0; t0 = t1; t1 = tmp; }
+                var nFrames = Math.ceil((t1 - t0) / fd);
+                if (nFrames > 6000) throw new Error("动画范围太长（超过 6000 帧），请缩短合成或只保留动画区间后再贴合。");
+                var times = [];
+                function addT(t) {
+                    if (times.length && Math.abs(t - times[times.length - 1]) < 1e-6) return;
+                    times.push(t);
+                }
+                addT(0);
+                for (var f = 0; f <= nFrames; f++) {
+                    var tt = t0 + f * fd;
+                    if (tt > t1 + 1e-6) break;
+                    if (tt > dur) tt = dur;
+                    addT(tt);
+                }
+                addT(dur);
+                var valsL = [], valsR = [], sclL = [], sclR = [];
+                for (var ti = 0; ti < times.length; ti++) {
+                    var t = times[ti];
+                    var ed2 = edgesAt(t);
+                    var la2 = lAncP.valueAtTime(t, false), ra2 = rAncP.valueAtTime(t, false);
+                    valsL.push([ed2.left - (lEdge - la2[0]) * lSx / 100, ed2.top + la2[1] * ed2.sy / 100]);
+                    valsR.push([ed2.right - (rEdge - ra2[0]) * rSx / 100, ed2.top + ra2[1] * ed2.sy / 100]);
+                    sclL.push([lSx, ed2.sy]);
+                    sclR.push([rSx, ed2.sy]);
+                }
+                lPosP.setValuesAtTimes(times, valsL);
+                rPosP.setValuesAtTimes(times, valsR);
+                lSclP.setValuesAtTimes(times, sclL);
+                rSclP.setValuesAtTimes(times, sclR);
+                var setProps = [lPosP, rPosP, lSclP, rSclP];
+                for (var si = 0; si < setProps.length; si++) {
+                    var sp = setProps[si];
+                    for (var ki = 1; ki <= sp.numKeys; ki++) {
+                        try { sp.setInterpolationTypeAtKey(ki, KeyframeInterpolationType.LINEAR, KeyframeInterpolationType.LINEAR); } catch (e1) { }
+                        if (sp.isSpatial) { try { sp.setSpatialTangentsAtKey(ki, [0, 0], [0, 0]); } catch (e2) { } }
+                    }
+                }
+                result.frames = times.length;
+            }
+        } catch (e) {
+            app.endUndoGroup();
+            throw e;
+        }
+        app.endUndoGroup();
+        return result;
+    }
+
+    /* 定时器：轮询 AeroShot 保存目录，出现新的 Dock*_b1.png（以及 _mask.png）后导入 */
+    $.global.__nsDockPoll = function () {
+        var st = $.global.__nsDockCapture;
+        if (!st) return;
+        try {
+            var names = listDockFiles(st.dir);
+            var nb = null;
+            for (var i = 0; i < names.length; i++) {
+                var n = names[i];
+                if (/^Dock.*_b1\.png$/.test(n) && !hasName(st.existing, n)) { nb = n; break; }
+            }
+            if (nb) {
+                var mask = nb.replace(/_b1\.png$/, "_mask.png");
+                if (!hasName(names, mask)) {
+                    st.attempts++;
+                    if (st.attempts < 40) {
+                        st.status.text = "检测到 Dock 图，等待 mask 写入…";
+                        refreshWin(st.win);
+                        $.global.__nsDockTask = app.scheduleTask("__nsDockPoll()", 400, false);
+                        return;
+                    }
+                }
+                var dockFile = new File(st.dir.fsName + "/" + nb);
+                var maskFile = hasName(names, mask) ? new File(st.dir.fsName + "/" + mask) : null;
+                var res = importDockPair(dockFile, maskFile, st.comp);
+                st.status.text = res.message;
+                refreshWin(st.win);
+                $.global.__nsDockCapture = null;
+                $.global.__nsDockTask = null;
+                return;
+            }
+            st.attempts++;
+            if (st.attempts >= 30) {
+                st.status.text = "没有检测到新的 Dock 截图（目录：" + st.dir.fsName + "）。请确认 AeroShot 的“截取 Dock”可用、保存目录正确，且没有开启“只复制到剪贴板”。";
+                refreshWin(st.win);
+                $.global.__nsDockCapture = null;
+                $.global.__nsDockTask = null;
+                return;
+            }
+            st.status.text = "等待 AeroShot 保存 Dock 截图…（" + st.attempts + "/30）";
+            refreshWin(st.win);
+            $.global.__nsDockTask = app.scheduleTask("__nsDockPoll()", 400, false);
+        } catch (e) {
+            try { st.status.text = "截取 Dock 出错: " + e.toString(); refreshWin(st.win); } catch (x) { }
+            $.global.__nsDockCapture = null;
+            $.global.__nsDockTask = null;
+        }
+    };
+
     /* 对外 API（便于脚本调用/测试） */
-    $.global.NineSliceStretch = { version: VERSION, findStrip: findStrip, verifyStrip: verifyStrip, buildSlices: buildSlices, scanExpr: scanExpr, refineExpr: refineExpr, sourceDims: sourceDims, warmUp: warmUp };
+    $.global.NineSliceStretch = { version: VERSION, findStrip: findStrip, verifyStrip: verifyStrip, buildSlices: buildSlices, snapStrips: snapStrips, scanExpr: scanExpr, refineExpr: refineExpr, sourceDims: sourceDims, warmUp: warmUp, aeroShotDir: aeroShotDir, triggerAeroShotDock: triggerAeroShotDock };
 
     /* 冷合成时自动找中条的异步重试（由 scheduleTask 调用） */
     $.global.__nsAutoRetry = function () {
@@ -415,7 +724,7 @@
 
         var t1 = win.add("statictext", undefined, "1) 时间线选中一个完整图像图层（不要选切片）");
         t1.alignment = ["left", "top"];
-        var t2 = win.add("statictext", undefined, "2) 自动找中条，或手动填写 X / 宽度");
+        var t2 = win.add("statictext", undefined, "2) 自动找中条，或手动填写 X / 宽度；需要新 Dock 素材点“截 Dock 栏”");
         t2.alignment = ["left", "top"];
 
         var row1 = win.add("group");
@@ -436,15 +745,23 @@
         btnAuto.alignment = ["fill", "center"];
         btnBuild.alignment = ["fill", "center"];
 
+        var row3 = win.add("group");
+        row3.orientation = "row";
+        row3.alignChildren = ["fill", "center"];
+        var btnDock = row3.add("button", undefined, "截 Dock 栏");
+        var btnSnap = row3.add("button", undefined, "贴合左右条");
+        btnDock.alignment = ["fill", "center"];
+        btnSnap.alignment = ["fill", "center"];
+
         var status = win.add("statictext", undefined, "就绪。");
         status.alignment = ["left", "top"];
         status.preferredSize.width = 300;
         status.preferredSize.height = 40;
 
-        var t3 = win.add("statictext", undefined, "生成后得到 左条 / 中条 / 右条 三个独立图层；中条拉“缩放 X”变宽，右条手动移到中条右边即可。");
+        var t3 = win.add("statictext", undefined, "生成后 左条/中条/右条 共用原锚点、位移、缩放，三片一起缩放不会开缝；只拉中条后点“贴合左右条”（自动烘焙左右条关键帧，不建表达式/空对象）。");
         t3.alignment = ["left", "top"];
-        t3.preferredSize.width = 300;
-        t3.preferredSize.height = 30;
+        t3.preferredSize.width = 320;
+        t3.preferredSize.height = 46;
 
         function setStatus(s) { status.text = s; }
 
@@ -486,6 +803,31 @@
                 try { win.layout.layout(true); } catch (e) { }
                 var res = buildSlices(picked.layer, s, wd);
                 setStatus("已生成: 左条 / 中条 / 右条（" + res.left + "、" + res.center + "、" + res.right + "）。");
+            } catch (e) {
+                setStatus("出错: " + e.toString());
+                alert("九宫格拉伸: " + e.toString());
+            }
+        };
+
+        btnDock.onClick = function () {
+            try {
+                var comp = getActiveComp();
+                setStatus("正在调用 AeroShot 截取 Dock…");
+                refreshWin(win);
+                startDockCapture(win, status, comp);
+            } catch (e) {
+                setStatus("出错: " + e.toString());
+                alert("九宫格拉伸: " + e.toString());
+            }
+        };
+
+        btnSnap.onClick = function () {
+            try {
+                var picked = getSelectedLayer();
+                setStatus("正在贴合左右条…");
+                refreshWin(win);
+                var r = snapStrips(picked.layer);
+                setStatus(r.animated ? "已烘焙 " + r.frames + " 帧：左右条的位置/缩放已贴合中条。" : "已贴合：左右条的位置/纵向缩放已对齐中条。");
             } catch (e) {
                 setStatus("出错: " + e.toString());
                 alert("九宫格拉伸: " + e.toString());
