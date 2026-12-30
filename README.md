@@ -1,6 +1,6 @@
 # NineSliceStretch · AE 九宫格拉伸
 
-**After Effects ScriptUI 面板：把一张完整贴图切成「左条 / 中条 / 右条」，横向拉伸不再出现渐变，接缝也不再拉开。**
+**After Effects ScriptUI 面板：把一张完整贴图切成「左条 / 中条 / 右条」，横向拉伸不再出现渐变，接缝实时完美贴合。**
 
 ![修复前后对比](docs/before-after-zoom.png)
 
@@ -13,20 +13,22 @@
 
 在 AE 里做九宫格（横向三段）拉伸时，常见做法是把图切成左/中/右三段，再把中段拉宽。
 如果中段不是纯色，或者用蒙版切出来的中段在缩放时把蒙版抗锯齿一起拉宽，画面就会出现“中间渐变 / 软边 / 亮线”。
-另外，如果三块的锚点各不相同，多选一起缩放时接缝还会被拉开。
+如果左右条不跟着中条走，或者为了贴合去逐帧 K 关键帧，动画里接缝还是会开。
 
 这个脚本会：
 
 1. 对选中的完整图标图层，**逐行验证**找到一条每一行颜色都完全一致的纯色竖条（可自动找，也可手动填 X / 宽度）；
 2. 生成三个**独立**图层：
    - `<图层名>_左条`
-   - `<图层名>_中条`（中条预合成，无蒙版，铺满）
+   - `<图层名>_中条`（中条预合成，无蒙版，铺满，Draft）
    - `<图层名>_右条`
-3. **三片共用原图层同一个锚点**（锚点/位移/缩放完全保留），多选三片一起缩放/移动时接缝不会分开；
-4. **不创建空对象、不添加任何表达式**；
+3. **自动完美贴合**：只创建 **2 条位置表达式**（中条位置、右条位置），**不建空对象、不逐帧烘焙关键帧**；
+   - 左条是位置主控：整体移动左条，中条/右条实时跟随；
+   - 中条锚点在自身左边缘，只缩放 X 向右拉宽；
+   - 右条位置实时跟随中条右边缘，中条怎么 K 缩放动画，右条都逐帧完全贴合；
+4. 左/右蒙版边界与中条**严格相接、不重叠**（Dock 半透明，1px 重叠会把 alpha 叠成亮线）；
 5. 原图层自动隐藏；
-6. 中条用草稿点采样（Draft），缩放时不会在接缝处插值出软边 / 亮线；
-7. 需要单独拉中条时，点 **贴合左右条**：自动把左条右边缘、右条左边缘贴到中条左右边缘（中条有动画时逐帧烘焙左右条的位置/缩放关键帧，仍然不用表达式/空对象）。
+6. 需要重新挂表达式时点 **完美贴合**（选中任意一片，不生成关键帧）。
 
 ## 功能
 
@@ -34,11 +36,10 @@
 - **手动指定**：也可以直接填 中条 X / 宽度
 - **生成前验证**：验证不通过会报错提示，避免拉出渐变
 - **命名清晰**：`_左条` / `_中条` / `_右条`
-- **共锚点**：三片锚点/位移/缩放一致，整体缩放接缝不开
-- **贴合左右条**：只拉中条后一键贴合；带关键帧时自动烘焙（不使用表达式、不建空对象）
+- **自动完美贴合**：2 条位置表达式实时跟随，无空对象、无逐帧关键帧
 - **截 Dock 栏**：调用 AeroShot CRE 的“截取 Dock”，自动把 `Dock N_b1.png` + `Dock N_mask.png` 导入项目、把 Dock 图加到当前合成底部并选中
 - **可撤销**：全部操作在一个撤销组里，`Cmd/Ctrl + Z` 可撤销
-- **冷合成预热**：合成还没渲染过时自动预热并异步重试（最多 5 次）
+- **冷合成预热**：合成还没渲染过时自动预热并异步重试
 
 ## 安装
 
@@ -60,12 +61,14 @@
 
 1. 在时间线里选中一个**完整图像图层**（不要选已经切好的左/中/右切片）。
 2. 点 **自动找中条**，或手动填写 **中条 X / 宽度**。
-3. 点 **生成九宫格**。
-4. 得到：`<原图层名>_左条`、`<原图层名>_中条`、`<原图层名>_右条`。
-5. 拉伸：
-   - **整体缩放/移动**：同时选中三片，直接改位置/缩放——三片共锚点，接缝不会分开。
-   - **只拉中条**：只改 `_中条` 的缩放/位置/锚点（可打关键帧）；之后点 **贴合左右条**，左右条会自动贴到中条边缘（有动画则逐帧烘焙）。
-   - 如果之后又改了中条动画，需要再点一次 **贴合左右条**。
+3. 点 **生成九宫格**，生成后即自动完美贴合：
+   - **整体移动**：移动 `_左条`（中条、右条实时跟随）；
+   - **拉宽**：只改 `_中条` 的 **缩放 X**（可打关键帧），右条逐帧自动跟随；
+   - **完美贴合** 按钮：重新把 2 条表达式挂到选中的 `_左条/_中条/_右条` 上；不会生成关键帧。
+4. 要手动摆布：删掉 `_中条`、`_右条` 位置上的表达式即可。
+5. 旧工程里的 `_左条/_中条/_右条`（v1.3/v1.4）与新锚点/蒙版不兼容，请删除旧切片、取消原图层隐藏，再选原完整图层重新生成。
+
+> 注意：主控是左条。要给整体位移打关键帧，请 K `_左条` 的位置；要给拉伸打关键帧，请 K `_中条` 的缩放 X；不要直接给中条/右条的位置 K 帧。
 
 ### 截 Dock 栏（需要 AeroShot CRE for Mac）
 
@@ -77,11 +80,13 @@
    如果 AeroShot 里勾了“只复制到剪贴板”，请取消。AeroShot 的保存目录通过
    `defaults read local.turacyn.aeroshot saveDirectory` 读取，默认是桌面。
 5. `_mask.png` 会一起导入项目面板备用；切片使用的是 Dock 图自带的透明通道。
+   也要切 mask 时，选 mask 图层、手动填同样的 X/宽度生成即可。
 
 ## 为什么拉伸后会有渐变
 
 - **中条不是纯色**：只要中条里混入图标边缘、阴影或透明渐变，横向拉伸时这一小段颜色变化就会被放大成一大片渐变。
 - **中条带蒙版**：缩放带蒙版的中条时，蒙版边缘的抗锯齿会被一起拉宽，变成软边 / 亮线。
+- **三片重叠 1px**：半透明 Dock 的 alpha 会叠加成一条亮线；v1.5 改为严格相接、不重叠。
 
 > 本脚本的 `_中条` 是“铺满预合成的图层”，**没有蒙版**；加上 Draft 点采样，缩放时边界不会被插值成软边。
 
@@ -89,22 +94,27 @@
 
 - 原图层需为 2D、无父级、无旋转、无关键帧 / 表达式、无蒙版 / 效果；不支持 3D。
 - 中条宽度至少 2px，且 X > 0、右侧还要有右条空间。
-- 自动找中条需要合成已经渲染过（合成窗口显示过画面）；冷合成会自动预热并异步重试 5 次（每次 0.8 秒）。
+- 自动找中条需要合成已经渲染过（合成窗口显示过画面）；冷合成会自动预热并异步重试。
 - 如果图里没有真正纯色的竖条，就手动选一段“颜色最接近”的区域，或先把图处理成纯色中条再用。
-- “贴合左右条”不支持三片带父级、旋转或 3D；请先取消父级、把旋转归零。
+- “完美贴合”不支持三片带父级、旋转或 3D；请先取消父级、把旋转归零。
 - 与旧版（v1.2）不同：v1.3+ **不再**生成 `_拉伸控制` 空对象和 `横向拉伸(%)` 滑块；如果工程里存在旧切片，会提示先删除再生成。
 - 用 System Events 控制 AeroShot 需要 macOS 的“自动化”权限（隐私与安全性 → 自动化 → After Effects → System Events）。
 - 测试环境：After Effects 2025 (25.6) / macOS 26。
 
 ## 文件
 
-- `NineSliceStretch.jsx` — 插件本体（ScriptUI 面板 + 可直接运行），版本 v1.4
+- `NineSliceStretch.jsx` — 插件本体（ScriptUI 面板 + 可直接运行），版本 v1.5
 - `docs/before-after-zoom.png` — 渐变问题修复前后对比
 - `docs/before-after-full.png` — 完整对比
+- `九宫格拉伸-使用说明.md` — 中文使用说明
 - `LICENSE` — MIT
 
 ## English
 
-**NineSliceStretch** is an After Effects ScriptUI panel that turns a full image layer into three independent slices — left, middle and right — for horizontal 9-slice stretching. It scans the image for a vertical strip whose columns are pixel-identical on every row (or lets you enter X / width manually), verifies it, and builds a clean center precomp. All three slices share the original layer's anchor/position/scale, so selecting all three and scaling/moving them keeps the seams together. To stretch only the middle, click **Snap sides** after changing the center — it bakes position/scale keyframes onto the side slices (no expressions, no null objects). It can also capture the macOS Dock through AeroShot CRE and import both the Dock image and its mask. No expressions, no null controls.
+**NineSliceStretch** is an After Effects ScriptUI panel that turns a full image layer into three independent slices — left, middle and right — for horizontal 9-slice stretching. It scans the image for a vertical strip whose columns are pixel-identical on every row (or lets you enter X / width manually), verifies it, and builds a clean center precomp.
+
+After generation, only **two position expressions** are created: the center position tracks the left slice boundary, and the right slice position tracks the center's right edge live. No null objects, no per-frame keyframe baking. The left slice is the position master (move it to move the whole dock); scale only the center's X to stretch, and the right slice follows every frame. The slice masks abut the center exactly without overlapping, so translucent Dock layers don't double-blend into a bright 1px line.
+
+It can also capture the macOS Dock through AeroShot CRE and import both the Dock image and its mask. No null controls; two position expressions per generated slice set.
 
 Tested on After Effects 2025 (25.6) on macOS 26. MIT License.

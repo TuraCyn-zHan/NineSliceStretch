@@ -4,8 +4,15 @@
  *
  * 功能：对选中的一张完整贴图图层，自动找到一条“所有行完全相同”的竖向条带，
  * 一键生成 3 个图层：左条、中条、右条（命名 <原图层名>_左条 / _中条 / _右条）。
- * 不创建空对象、不添加任何表达式；三个切片彼此独立。
  * 中条是一个铺满预合成的图层，缩放它即可横向拉伸，不会把蒙版边缘拉成渐变。
+ *
+ * 完美贴合（v1.5）：
+ *   生成时自动给“中条位置”和“右条位置”加 2 条表达式（不建空对象、不逐帧烘焙关键帧）：
+ *   - 左条是位置主控：整体移动请移动左条；
+ *   - 中条锚点在自己的左边缘：只缩放它的 X 就能向右拉宽；
+ *   - 右条位置实时跟随中条右边缘，中条怎么 K 帧动画，右条都逐帧完全贴合；
+ *   - 左/右条蒙版边界与中条严格相接、不重叠（Dock 半透明，重叠会叠出亮线）。
+ *   不想要自动跟随时，在时间线里移除中条/右条位置上的表达式后即可手动摆布。
  *
  * 安装（二选一）：
  *   1) 复制到 ~/Library/Preferences/Adobe/After Effects/<版本>/Scripts/ScriptUI Panels/
@@ -17,17 +24,14 @@
  *      需要新 Dock 素材时，点“截 Dock 栏”：通过 AeroShot 截取 Dock 和 mask，
  *      自动把 Dock 图加到当前合成、mask 导入项目面板（需要 AeroShot CRE）。
  *   2) 点“自动找中条”，会填入中条起始 X 和宽度（可手动改）。
- *   3) 点“生成九宫格”。得到左条、中条、右条三个独立图层。
- *      三片共用原图层的锚点/位移/缩放，所以多选三片一起缩放/移动时，
- *      接缝始终保持贴合，不会拉开。不创建空对象、不添加表达式。
- *   4) 如果只给“中条”单独做缩放/移动（或关键帧动画）：
- *      点“贴合左右条”，左条右边缘、右条左边缘会自动贴到中条边缘；
- *      中条有动画时会烘焙左右条的位置关键帧（仍然不使用表达式或空对象）。
- *      之后再改中条动画，需要再点一次。
+ *   3) 点“生成九宫格”。得到左条、中条、右条三个图层，并自动完美贴合。
+ *      之后只对“中条”的缩放 X 做关键帧/拉伸，左条不动、右条实时跟随。
+ *   4) 如果之后改了锚点/蒙版导致不贴合，选中任一 _左条/_中条/_右条 点“完美贴合”
+ *      会重新挂上跟随表达式（不烘焙关键帧）。
  */
 
 (function (thisObj) {
-    var VERSION = "1.4";
+    var VERSION = "1.5";
     var NS_NAME = "NineSliceStretch";
 
     function esc(s) {
@@ -446,9 +450,8 @@
             tl.position.setValue([0, 0]);
             tl.scale.setValue([100, 100]);
 
-            /* 左右切片：复制原图层 + 蒙版（1:1）。保留原图层的锚点/位移/缩放，
-               三片共用同一个锚点（原图层的锚点），多选三片或挂到同一父级
-               一起缩放/移动时接缝不会分开。 */
+            /* 左右切片：复制原图层 + 蒙版（1:1）。边界严格停在纯色条带边缘，
+               与中条精确相接（不要重叠：Dock 半透明，重叠会把 alpha 叠加成亮线）。 */
             left = layer.duplicate();
             left.name = leftName;
             addRectMask(left, 0, start, H);
@@ -458,21 +461,25 @@
             right.name = rightName;
             addRectMask(right, rx, W, H);
 
-            /* 中条：预合成图层。把锚点换算成原图锚点在预合成里的坐标，
-               位移/缩放与原图层完全一致，于是三片在合成里的锚点是同一点。 */
+            /* 中条：预合成图层，锚点在自己的左边缘 A[1] 高度处，
+               只缩放 X 就向右拉宽；位置先放在原图里中条的左边缘。 */
+            var compStartX = P[0] + (start - A[0]) * S[0] / 100;
             center = comp.layers.add(tile);
             center.name = centerName;
-            center.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([A[0] - start, A[1]]);
-            center.property("ADBE Transform Group").property("ADBE Position").setValue(P);
+            center.property("ADBE Transform Group").property("ADBE Anchor Point").setValue([0, A[1]]);
+            center.property("ADBE Transform Group").property("ADBE Position").setValue([compStartX, P[1]]);
             center.property("ADBE Transform Group").property("ADBE Scale").setValue([S[0], S[1]]);
             center.property("ADBE Transform Group").property("ADBE Opacity").setValue(layer.transform.opacity.value);
             try { center.blendingMode = layer.blendingMode; } catch (e) { }
             /* 中条横向是纯色，用草稿(点采样)避免缩放时边缘被插值出软边/亮线 */
             try { center.quality = LayerQuality.DRAFT; } catch (e) { }
 
-            /* 层级：中条固定在最上；不加表达式、不加空对象、不加滑块 */
-            try { center.moveToBeginning(); } catch (e) { }
+            /* 层级：左右条在上、中条在下（中条为纯色底，左右条边缘盖在其上） */
+            try { left.moveToBeginning(); right.moveToBeginning(); } catch (e) { }
             left.label = 9; right.label = 9; center.label = 10;
+
+            /* 自动完美贴合：2 条位置表达式（不建空对象，不逐帧烘焙关键帧） */
+            applyFit(left, center, right, start, rx);
 
             /* 隐藏原图 */
             layer.enabled = false;
@@ -517,9 +524,31 @@
         }
     }
 
-    /* 贴合左右条：把左条右边缘、右条左边缘贴到中条左右边缘。
-       中条位置/缩放/锚点没有动画时直接吸附；有动画时按帧烘焙左右条位置和缩放关键帧。
-       不使用表达式，也不创建空对象。返回 { animated, frames }。 */
+    /* 完美贴合：用 2 条位置表达式让三片实时贴合（不建空对象、不逐帧烘焙关键帧）。
+       左条是位置主控；中条锚点在自身左边缘，只缩放 X 向右拉宽；
+       右条位置实时跟随中条右边缘。蒙版边界与中条严格相接，不重叠（Dock 是半透明，
+       重叠会把 alpha 叠加成亮线）；整数边界无误差，分数边界仅天然抗锯齿误差。 */
+    function applyFit(left, center, right, start, rx) {
+        var lName = esc(left.name), cName = esc(center.name);
+        var cExpr = 'var L=thisComp.layer("' + lName + '");\n' +
+            'var lr=L.transform.position[0]+(' + num(start) + '-L.transform.anchorPoint[0])*L.transform.scale[0]/100;\n' +
+            'var lt=L.transform.position[1]+(0-L.transform.anchorPoint[1])*L.transform.scale[1]/100;\n' +
+            '[lr, lt+thisLayer.transform.anchorPoint[1]*thisLayer.transform.scale[1]/100];';
+        var rExpr = 'var C=thisComp.layer("' + cName + '");\n' +
+            'var L=thisComp.layer("' + lName + '");\n' +
+            'var cr=C.transform.position[0]+(C.source.width-C.transform.anchorPoint[0])*C.transform.scale[0]/100;\n' +
+            'var lt=L.transform.position[1]+(0-L.transform.anchorPoint[1])*L.transform.scale[1]/100;\n' +
+            '[cr-(' + num(rx) + '-thisLayer.transform.anchorPoint[0])*thisLayer.transform.scale[0]/100, lt+thisLayer.transform.anchorPoint[1]*thisLayer.transform.scale[1]/100];';
+        var cp = center.transform.position;
+        var rp = right.transform.position;
+        cp.expression = cExpr;
+        try { cp.expressionEnabled = true; } catch (e) { }
+        rp.expression = rExpr;
+        try { rp.expressionEnabled = true; } catch (e) { }
+    }
+
+    /* 重新贴合：选中 左条/中条/右条 任一个，重新挂上完美贴合表达式。
+       不再烘焙关键帧；图层原有的位置关键帧会被表达式实时结果覆盖。 */
     function snapStrips(layer) {
         if (!(layer instanceof AVLayer)) throw new Error("请选中生成的 左条 / 中条 / 右条 图层之一。");
         var comp = layer.containingComp;
@@ -534,94 +563,23 @@
         var all = [left, center, right];
         for (var i = 0; i < all.length; i++) {
             if (all[i].threeDLayer) throw new Error("暂不支持 3D 图层。");
-            if (all[i].parent) throw new Error("切片带有父级。若三片共用同一个父级，直接缩放/移动父级即可保持贴合；用“贴合左右条”前请先取消父级。");
+            if (all[i].parent) throw new Error("切片带有父级。请先取消父级，再重新生成/贴合。");
             var rotP = all[i].transform.rotation;
             if (Math.abs(rotP.value) > 0.001 || rotP.numKeys > 0 || rotP.expressionEnabled) throw new Error("切片带有旋转（或旋转动画），请先把旋转归零/清除。");
         }
-        var Wc = center.source.width;
         var lB = maskXBounds(left), rB = maskXBounds(right);
-        var lEdge = lB[1], rEdge = rB[0];
-        var cp = center.transform.position, csc = center.transform.scale, ca = center.transform.anchorPoint;
-        var propsT = [cp, csc, ca];
-        var anyExpr = false;
-        for (var p = 0; p < propsT.length; p++) if (propsT[p].expressionEnabled) anyExpr = true;
-        var hasKeys = false, minT = 1e12, maxT = -1e12;
-        for (var p2 = 0; p2 < propsT.length; p2++) {
-            var pr = propsT[p2];
-            if (pr.numKeys > 0) {
-                hasKeys = true;
-                for (var k = 1; k <= pr.numKeys; k++) {
-                    var kt = pr.keyTime(k);
-                    if (kt < minT) minT = kt;
-                    if (kt > maxT) maxT = kt;
-                }
-            }
+        /* 蒙版边界：左条右缘 = start，右条左缘 = rx（与中条严格相接、不重叠） */
+        var start = Math.round(lB[1]);
+        var rx = Math.round(rB[0]);
+        var expectW = center.source.width;
+        if (Math.abs((rx - start) - expectW) > 1) {
+            throw new Error("切片边界不一致（左条/中条/右条可能不是同一版生成的）。请删除旧切片、重新生成九宫格。");
         }
-        var animated = anyExpr || hasKeys;
-        function edgesAt(t) {
-            var pp = cp.valueAtTime(t, false), aa = ca.valueAtTime(t, false), ss = csc.valueAtTime(t, false);
-            return { left: pp[0] + (0 - aa[0]) * ss[0] / 100, right: pp[0] + (Wc - aa[0]) * ss[0] / 100, top: pp[1] + (0 - aa[1]) * ss[1] / 100, sy: ss[1] };
-        }
-        var lPosP = left.transform.position, lSclP = left.transform.scale;
-        var rPosP = right.transform.position, rSclP = right.transform.scale;
-        var lAncP = left.transform.anchorPoint, rAncP = right.transform.anchorPoint;
-        var result = { animated: animated, frames: 0 };
-        app.beginUndoGroup("贴合左右条");
+        app.beginUndoGroup("完美贴合");
+        var result;
         try {
-            clearAnimProp(lPosP); clearAnimProp(lSclP);
-            clearAnimProp(rPosP); clearAnimProp(rSclP);
-            var lSx = lSclP.value[0], rSx = rSclP.value[0];
-            if (!animated) {
-                var ed = edgesAt(comp.time);
-                var la = lAncP.valueAtTime(comp.time, false), ra = rAncP.valueAtTime(comp.time, false);
-                lPosP.setValue([ed.left - (lEdge - la[0]) * lSx / 100, ed.top + la[1] * ed.sy / 100]);
-                rPosP.setValue([ed.right - (rEdge - ra[0]) * rSx / 100, ed.top + ra[1] * ed.sy / 100]);
-                lSclP.setValue([lSx, ed.sy]);
-                rSclP.setValue([rSx, ed.sy]);
-            } else {
-                var fd = comp.frameDuration, dur = comp.duration;
-                var t0 = anyExpr ? 0 : Math.max(0, minT);
-                var t1 = anyExpr ? dur : Math.min(dur, maxT);
-                if (t0 > t1) { var tmp = t0; t0 = t1; t1 = tmp; }
-                var nFrames = Math.ceil((t1 - t0) / fd);
-                if (nFrames > 6000) throw new Error("动画范围太长（超过 6000 帧），请缩短合成或只保留动画区间后再贴合。");
-                var times = [];
-                function addT(t) {
-                    if (times.length && Math.abs(t - times[times.length - 1]) < 1e-6) return;
-                    times.push(t);
-                }
-                addT(0);
-                for (var f = 0; f <= nFrames; f++) {
-                    var tt = t0 + f * fd;
-                    if (tt > t1 + 1e-6) break;
-                    if (tt > dur) tt = dur;
-                    addT(tt);
-                }
-                addT(dur);
-                var valsL = [], valsR = [], sclL = [], sclR = [];
-                for (var ti = 0; ti < times.length; ti++) {
-                    var t = times[ti];
-                    var ed2 = edgesAt(t);
-                    var la2 = lAncP.valueAtTime(t, false), ra2 = rAncP.valueAtTime(t, false);
-                    valsL.push([ed2.left - (lEdge - la2[0]) * lSx / 100, ed2.top + la2[1] * ed2.sy / 100]);
-                    valsR.push([ed2.right - (rEdge - ra2[0]) * rSx / 100, ed2.top + ra2[1] * ed2.sy / 100]);
-                    sclL.push([lSx, ed2.sy]);
-                    sclR.push([rSx, ed2.sy]);
-                }
-                lPosP.setValuesAtTimes(times, valsL);
-                rPosP.setValuesAtTimes(times, valsR);
-                lSclP.setValuesAtTimes(times, sclL);
-                rSclP.setValuesAtTimes(times, sclR);
-                var setProps = [lPosP, rPosP, lSclP, rSclP];
-                for (var si = 0; si < setProps.length; si++) {
-                    var sp = setProps[si];
-                    for (var ki = 1; ki <= sp.numKeys; ki++) {
-                        try { sp.setInterpolationTypeAtKey(ki, KeyframeInterpolationType.LINEAR, KeyframeInterpolationType.LINEAR); } catch (e1) { }
-                        if (sp.isSpatial) { try { sp.setSpatialTangentsAtKey(ki, [0, 0], [0, 0]); } catch (e2) { } }
-                    }
-                }
-                result.frames = times.length;
-            }
+            applyFit(left, center, right, start, rx);
+            result = { mode: "expressions", start: start, rx: rx, animated: true };
         } catch (e) {
             app.endUndoGroup();
             throw e;
@@ -749,7 +707,7 @@
         row3.orientation = "row";
         row3.alignChildren = ["fill", "center"];
         var btnDock = row3.add("button", undefined, "截 Dock 栏");
-        var btnSnap = row3.add("button", undefined, "贴合左右条");
+        var btnSnap = row3.add("button", undefined, "完美贴合");
         btnDock.alignment = ["fill", "center"];
         btnSnap.alignment = ["fill", "center"];
 
@@ -758,7 +716,7 @@
         status.preferredSize.width = 300;
         status.preferredSize.height = 40;
 
-        var t3 = win.add("statictext", undefined, "生成后 左条/中条/右条 共用原锚点、位移、缩放，三片一起缩放不会开缝；只拉中条后点“贴合左右条”（自动烘焙左右条关键帧，不建表达式/空对象）。");
+        var t3 = win.add("statictext", undefined, "生成后自动完美贴合：左条是位置主控（整体移动请移左条），中条只缩放X向右拉宽，右条实时跟随（表达式，不逐帧K帧、不建空对象）。蒙版边界不重叠，避免半透明 Dock 叠出亮线。");
         t3.alignment = ["left", "top"];
         t3.preferredSize.width = 320;
         t3.preferredSize.height = 46;
@@ -802,7 +760,7 @@
                 setStatus("正在生成…");
                 try { win.layout.layout(true); } catch (e) { }
                 var res = buildSlices(picked.layer, s, wd);
-                setStatus("已生成: 左条 / 中条 / 右条（" + res.left + "、" + res.center + "、" + res.right + "）。");
+                setStatus("已生成并自动完美贴合: 左条 / 中条 / 右条（" + res.left + "、" + res.center + "、" + res.right + "）。只缩放中条X即可拉伸。");
             } catch (e) {
                 setStatus("出错: " + e.toString());
                 alert("九宫格拉伸: " + e.toString());
@@ -824,10 +782,10 @@
         btnSnap.onClick = function () {
             try {
                 var picked = getSelectedLayer();
-                setStatus("正在贴合左右条…");
+                setStatus("正在重新挂完美贴合…");
                 refreshWin(win);
                 var r = snapStrips(picked.layer);
-                setStatus(r.animated ? "已烘焙 " + r.frames + " 帧：左右条的位置/缩放已贴合中条。" : "已贴合：左右条的位置/纵向缩放已对齐中条。");
+                setStatus("已完美贴合（实时表达式，无关键帧）：左条移动整条，中条缩放X拉伸，右条自动跟随。");
             } catch (e) {
                 setStatus("出错: " + e.toString());
                 alert("九宫格拉伸: " + e.toString());
